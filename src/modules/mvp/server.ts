@@ -4,6 +4,7 @@ import { z } from "zod";
 import { resolveOperationalContext } from "@/modules/auth/session.server";
 import { resolveAddressWithGoogleMaps } from "@/modules/maps/google-maps.server";
 import { syncAppointmentFinancials } from "@/modules/finance/comissoes.server";
+import { fetchAllRows } from "@/modules/supabase/fetch-all";
 import {
   isLedgerKind,
   summarizeLedger,
@@ -61,6 +62,21 @@ async function tenantContext() {
     tenantId: context.tenantId,
     role: context.role,
   };
+}
+
+/**
+ * Leitor das telas de gestão. A checagem linha por linha do banco estoura o
+ * tempo limite em empresas com muitos clientes/atendimentos e derruba a página.
+ * Depois de verificar identidade, empresa e papel, a gestão lê pelo cliente do
+ * servidor; toda consulta DEVE continuar filtrada pelo tenant do contexto.
+ */
+async function managementReader(
+  context: { supabase: SupabaseServerClient; role: string },
+  allowedRoles: readonly string[] = ["owner", "admin", "receptionist"],
+): Promise<SupabaseServerClient> {
+  if (!allowedRoles.includes(context.role)) return context.supabase;
+  const { createSupabaseAdminClient } = await import("@/modules/supabase/admin-client");
+  return createSupabaseAdminClient() as unknown as SupabaseServerClient;
 }
 
 function databaseError(error: { code?: string; message: string } | null, fallback: string): never {
@@ -1155,18 +1171,26 @@ export const listClients = createServerFn({ method: "GET" }).handler(
       supabase = createSupabaseAdminClient() as unknown as typeof supabase;
     }
     const [clientsResult, appointmentsResult] = await Promise.all([
-      supabase
-        .from("clients")
-        .select("*")
-        .eq("tenant_id", tenantId)
-        .order("active", { ascending: false })
-        .order("name"),
-      supabase
-        .from("appointments")
-        .select("client_id, starts_at, services(name), professionals(name)")
-        .eq("tenant_id", tenantId)
-        .in("status", ["completed", "confirmed"])
-        .order("starts_at", { ascending: false }),
+      fetchAllRows((first, last) =>
+        supabase
+          .from("clients")
+          .select("*")
+          .eq("tenant_id", tenantId)
+          .order("active", { ascending: false })
+          .order("name")
+          .order("id")
+          .range(first, last),
+      ),
+      fetchAllRows((first, last) =>
+        supabase
+          .from("appointments")
+          .select("client_id, starts_at, services(name), professionals(name)")
+          .eq("tenant_id", tenantId)
+          .in("status", ["completed", "confirmed"])
+          .order("starts_at", { ascending: false })
+          .order("id")
+          .range(first, last),
+      ),
     ]);
     if (clientsResult.error || appointmentsResult.error)
       databaseError(
@@ -1253,13 +1277,26 @@ export const getMarketing = createServerFn({ method: "GET" }).handler(async () =
     actionsResult,
     companyResult,
   ] = await Promise.all([
-    supabase.from("clients").select("*").eq("tenant_id", tenantId).eq("active", true).order("name"),
-    supabase
-      .from("appointments")
-      .select("client_id, starts_at, status, services(name), professionals(name)")
-      .eq("tenant_id", tenantId)
-      .in("status", ["completed", "confirmed"])
-      .order("starts_at", { ascending: false }),
+    fetchAllRows((first, last) =>
+      supabase
+        .from("clients")
+        .select("*")
+        .eq("tenant_id", tenantId)
+        .eq("active", true)
+        .order("name")
+        .order("id")
+        .range(first, last),
+    ),
+    fetchAllRows((first, last) =>
+      supabase
+        .from("appointments")
+        .select("client_id, starts_at, status, services(name), professionals(name)")
+        .eq("tenant_id", tenantId)
+        .in("status", ["completed", "confirmed"])
+        .order("starts_at", { ascending: false })
+        .order("id")
+        .range(first, last),
+    ),
     supabase.from("marketing_templates").select("*").eq("tenant_id", tenantId).order("name"),
     supabase
       .from("marketing_campaigns")
@@ -1449,7 +1486,9 @@ const serviceSchema = z.object({
 
 export const listServices = createServerFn({ method: "GET" }).handler(
   async (): Promise<ServiceWithUsage[]> => {
-    const { supabase, tenantId } = await tenantContext();
+    const context = await tenantContext();
+    const { tenantId } = context;
+    const supabase = await managementReader(context);
     const [servicesResult, appointmentsResult, linksResult, comboResult, addonResult] =
       await Promise.all([
       supabase
@@ -1458,7 +1497,14 @@ export const listServices = createServerFn({ method: "GET" }).handler(
         .eq("tenant_id", tenantId)
         .order("active", { ascending: false })
         .order("name"),
-      supabase.from("appointments").select("service_id, starts_at").eq("tenant_id", tenantId),
+      fetchAllRows((first, last) =>
+        supabase
+          .from("appointments")
+          .select("service_id, starts_at")
+          .eq("tenant_id", tenantId)
+          .order("id")
+          .range(first, last),
+      ),
       supabase.from("professional_services").select("service_id").eq("tenant_id", tenantId),
       supabase
         .from("service_combo_items")
@@ -1913,19 +1959,27 @@ export const getAgenda = createServerFn({ method: "GET" }).handler(async () => {
   end.setMonth(end.getMonth() + 4, 1);
   const [appointmentsResult, clientsResult, servicesResult, professionalsResult] =
     await Promise.all([
-      supabase
-        .from("appointments")
-        .select("*, clients(name, phone), services(name, duration_minutes), professionals(name)")
-        .eq("tenant_id", tenantId)
-        .gte("starts_at", start.toISOString())
-        .lt("starts_at", end.toISOString())
-        .order("starts_at"),
-      supabase
-        .from("clients")
-        .select("*")
-        .eq("tenant_id", tenantId)
-        .eq("active", true)
-        .order("name"),
+      fetchAllRows((first, last) =>
+        supabase
+          .from("appointments")
+          .select("*, clients(name, phone), services(name, duration_minutes), professionals(name)")
+          .eq("tenant_id", tenantId)
+          .gte("starts_at", start.toISOString())
+          .lt("starts_at", end.toISOString())
+          .order("starts_at")
+          .order("id")
+          .range(first, last),
+      ),
+      fetchAllRows((first, last) =>
+        supabase
+          .from("clients")
+          .select("*")
+          .eq("tenant_id", tenantId)
+          .eq("active", true)
+          .order("name")
+          .order("id")
+          .range(first, last),
+      ),
       supabase
         .from("services")
         .select("*")
@@ -2097,12 +2151,16 @@ export const listFinancialEntries = createServerFn({ method: "GET" }).handler(
     const { supabase, tenantId, role } = await tenantContext();
     if (role === "professional" || role === "receptionist")
       throw new Error("Acesso financeiro não autorizado.");
-    const { data, error } = await supabase
-      .from("financial_entries")
-      .select("*, clients(name), professionals(name), products(name)")
-      .eq("tenant_id", tenantId)
-      .order("competence_date", { ascending: false })
-      .order("due_date", { ascending: false });
+    const { data, error } = await fetchAllRows((first, last) =>
+      supabase
+        .from("financial_entries")
+        .select("*, clients(name), professionals(name), products(name)")
+        .eq("tenant_id", tenantId)
+        .order("competence_date", { ascending: false })
+        .order("due_date", { ascending: false })
+        .order("id")
+        .range(first, last),
+    );
     if (error) databaseError(error, "Não foi possível carregar o financeiro.");
     return data as unknown as FinancialEntryWithLinks[];
   },
@@ -2110,16 +2168,22 @@ export const listFinancialEntries = createServerFn({ method: "GET" }).handler(
 
 /** Opções de vínculo do lançamento — apenas registros da própria empresa. */
 export const listFinanceLinkOptions = createServerFn({ method: "GET" }).handler(async () => {
-  const { supabase, tenantId, role } = await tenantContext();
+  const context = await tenantContext();
+  const { tenantId, role } = context;
   if (role === "professional" || role === "receptionist")
     throw new Error("Acesso financeiro não autorizado.");
+  const supabase = await managementReader(context, ["owner", "admin"]);
   const [clients, professionals, products] = await Promise.all([
-    supabase
-      .from("clients")
-      .select("id, name")
-      .eq("tenant_id", tenantId)
-      .eq("active", true)
-      .order("name"),
+    fetchAllRows((first, last) =>
+      supabase
+        .from("clients")
+        .select("id, name")
+        .eq("tenant_id", tenantId)
+        .eq("active", true)
+        .order("name")
+        .order("id")
+        .range(first, last),
+    ),
     supabase
       .from("professionals")
       .select("id, name")
@@ -2216,14 +2280,18 @@ export const listProfessionalLedger = createServerFn({ method: "GET" }).handler(
     const { supabase, tenantId, role } = await tenantContext();
     requireManager(role);
     const [entriesResult, professionalsResult, tenantResult] = await Promise.all([
-      supabase
-        .from("professional_ledger_entries")
-        .select(
-          "id, kind, amount_cents, competence_date, description, notes, created_at, appointment_id, professional_id, professionals(name)",
-        )
-        .eq("tenant_id", tenantId)
-        .order("competence_date", { ascending: false })
-        .order("created_at", { ascending: false }),
+      fetchAllRows((first, last) =>
+        supabase
+          .from("professional_ledger_entries")
+          .select(
+            "id, kind, amount_cents, competence_date, description, notes, created_at, appointment_id, professional_id, professionals(name)",
+          )
+          .eq("tenant_id", tenantId)
+          .order("competence_date", { ascending: false })
+          .order("created_at", { ascending: false })
+          .order("id")
+          .range(first, last),
+      ),
       supabase
         .from("professionals")
         .select("id, name, commission_percent, active")
@@ -2307,7 +2375,11 @@ export const deleteFinancialEntry = createServerFn({ method: "POST" })
   });
 
 export const getDashboard = createServerFn({ method: "GET" }).handler(async () => {
-  const { supabase, tenantId } = await tenantContext();
+  const context = await tenantContext();
+  const { tenantId } = context;
+  const supabase = await managementReader(context);
+  // O saldo financeiro segue restrito a dono/administrador, como antes.
+  const financeReader = await managementReader(context, ["owner", "admin"]);
   const now = new Date();
   const todayStart = new Date(now);
   todayStart.setHours(0, 0, 0, 0);
@@ -2340,7 +2412,7 @@ export const getDashboard = createServerFn({ method: "GET" }).handler(async () =
         .select("id", { count: "exact", head: true })
         .eq("tenant_id", tenantId)
         .eq("active", true),
-      supabase
+      financeReader
         .from("financial_entries")
         .select("entry_type, amount_cents")
         .eq("tenant_id", tenantId)
@@ -2387,25 +2459,35 @@ export const getDashboard = createServerFn({ method: "GET" }).handler(async () =
 });
 
 export const getReports = createServerFn({ method: "GET" }).handler(async () => {
-  const { supabase, tenantId, role } = await tenantContext();
+  const context = await tenantContext();
+  const { tenantId, role } = context;
   if (role === "professional" || role === "receptionist")
     throw new Error("Acesso a relatórios não autorizado.");
+  const supabase = await managementReader(context, ["owner", "admin"]);
   const from = new Date();
   from.setMonth(from.getMonth() - 5, 1);
   from.setHours(0, 0, 0, 0);
   const [appointments, finances, products] = await Promise.all([
-    supabase
-      .from("appointments")
-      .select("status, starts_at, price_cents, services(name), professionals(name)")
-      .eq("tenant_id", tenantId)
-      .gte("starts_at", from.toISOString()),
-    supabase
-      .from("financial_entries")
-      .select(
-        "entry_type, amount_cents, due_date, competence_date, status, origin, category, professionals(name)",
-      )
-      .eq("tenant_id", tenantId)
-      .gte("due_date", from.toISOString().slice(0, 10)),
+    fetchAllRows((first, last) =>
+      supabase
+        .from("appointments")
+        .select("status, starts_at, price_cents, services(name), professionals(name)")
+        .eq("tenant_id", tenantId)
+        .gte("starts_at", from.toISOString())
+        .order("id")
+        .range(first, last),
+    ),
+    fetchAllRows((first, last) =>
+      supabase
+        .from("financial_entries")
+        .select(
+          "entry_type, amount_cents, due_date, competence_date, status, origin, category, professionals(name)",
+        )
+        .eq("tenant_id", tenantId)
+        .gte("due_date", from.toISOString().slice(0, 10))
+        .order("id")
+        .range(first, last),
+    ),
     supabase
       .from("products")
       .select("name, stock_quantity, minimum_stock, cost_cents")

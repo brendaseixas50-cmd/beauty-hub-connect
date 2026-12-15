@@ -11,6 +11,7 @@ import {
 
 import { professionalAvailabilityIssue } from "@/modules/mvp/server";
 import { createSupabaseServerClient } from "@/modules/supabase/server-client";
+import { fetchAllRows } from "@/modules/supabase/fetch-all";
 import type { Json } from "@/modules/supabase/database.types";
 import { disabledAccessMessage } from "./domain";
 import type {
@@ -133,16 +134,20 @@ export const getProfessionalPanel = createServerFn({ method: "GET" }).handler(
     const reader = createSupabaseAdminClient();
     const [appointmentsResult, blocksResult, linkResult, clientsResult, servicesResult] =
       await Promise.all([
-        reader
-          .from("appointments")
-          .select(
-            "id, client_id, starts_at, ends_at, status, price_cents, notes, clients(name, phone), services(name)",
-          )
-          .eq("tenant_id", identity.tenantId)
-          .eq("professional_id", identity.professionalId)
-          .gte("starts_at", from.toISOString())
-          .lt("starts_at", to.toISOString())
-          .order("starts_at"),
+        fetchAllRows((first, last) =>
+          reader
+            .from("appointments")
+            .select(
+              "id, client_id, starts_at, ends_at, status, price_cents, notes, clients(name, phone), services(name)",
+            )
+            .eq("tenant_id", identity.tenantId)
+            .eq("professional_id", identity.professionalId)
+            .gte("starts_at", from.toISOString())
+            .lt("starts_at", to.toISOString())
+            .order("starts_at")
+            .order("id")
+            .range(first, last),
+        ),
         reader
           .from("professional_unavailability")
           .select("id, starts_at, ends_at, reason")
@@ -155,12 +160,16 @@ export const getProfessionalPanel = createServerFn({ method: "GET" }).handler(
           .select("service_id")
           .eq("tenant_id", identity.tenantId)
           .eq("professional_id", identity.professionalId),
-        reader
-          .from("clients")
-          .select("id, name, phone, last_professional_id")
-          .eq("tenant_id", identity.tenantId)
-          .eq("active", true)
-          .order("name"),
+        fetchAllRows((first, last) =>
+          reader
+            .from("clients")
+            .select("id, name, phone, last_professional_id")
+            .eq("tenant_id", identity.tenantId)
+            .eq("active", true)
+            .order("name")
+            .order("id")
+            .range(first, last),
+        ),
         reader
           .from("services")
           .select("id, name, duration_minutes, price_cents, active")
@@ -363,15 +372,19 @@ export const professionalSetAppointmentStatus = createServerFn({ method: "POST" 
 export const getProfessionalEarnings = createServerFn({ method: "GET" }).handler(
   async (): Promise<{ entries: LedgerEntry[]; summary: LedgerSummary }> => {
     const { supabase, identity } = await professionalContext();
-    const { data, error } = await supabase
-      .from("professional_ledger_entries")
-      .select(
-        "id, kind, amount_cents, competence_date, description, notes, created_at, appointment_id, professional_id",
-      )
-      .eq("tenant_id", identity.tenantId)
-      .eq("professional_id", identity.professionalId)
-      .order("competence_date", { ascending: false })
-      .order("created_at", { ascending: false });
+    const { data, error } = await fetchAllRows((first, last) =>
+      supabase
+        .from("professional_ledger_entries")
+        .select(
+          "id, kind, amount_cents, competence_date, description, notes, created_at, appointment_id, professional_id",
+        )
+        .eq("tenant_id", identity.tenantId)
+        .eq("professional_id", identity.professionalId)
+        .order("competence_date", { ascending: false })
+        .order("created_at", { ascending: false })
+        .order("id")
+        .range(first, last),
+    );
     if (error) databaseError(error, "Não foi possível carregar seus ganhos.");
     const entries: LedgerEntry[] = (data ?? []).map((row) => ({
       id: row.id,
