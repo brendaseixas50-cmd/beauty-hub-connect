@@ -11,3 +11,9 @@
 - [x] Restaurar os cards Agendamento e Loja, mantendo Serviços, Combos e Meus agendamentos dentro de Agendamento.
 - [x] Deixar Serviços, Combos e Meus agendamentos compactos como as categorias da Loja.
 - [x] Adicionar finalização e cancelamento rápidos na agenda da gestão, com comissão automática, e remover essas ações do painel profissional.
+
+# Carregamento para empresas em crescimento
+- [ ] Buscar agenda somente no período selecionado, preservando filtros e comandas.
+- [ ] Paginar clientes em lotes de 40 e pesquisar em toda a empresa.
+- [ ] Calcular indicadores do painel no banco sem baixar históricos completos.
+- [ ] Validar regressões e consultas reais sem alterar registros da Top Barbers.

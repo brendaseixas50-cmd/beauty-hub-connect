@@ -5,6 +5,7 @@ import { resolveOperationalContext } from "@/modules/auth/session.server";
 import { resolveAddressWithGoogleMaps } from "@/modules/maps/google-maps.server";
 import { syncAppointmentFinancials } from "@/modules/finance/comissoes.server";
 import { fetchAllRows } from "@/modules/supabase/fetch-all";
+import { agendaBounds, clientPageBounds, clientSearchFilter } from "./loading";
 import {
   isLedgerKind,
   summarizeLedger,
@@ -1157,61 +1158,49 @@ const clientSchema = z.object({
   active: z.boolean(),
 });
 
-export const listClients = createServerFn({ method: "GET" }).handler(
-  async (): Promise<MarketingClient[]> => {
+export const listClients = createServerFn({ method: "GET" })
+  .inputValidator(z.object({
+    search: z.string().trim().max(160).default(""),
+    status: z.enum(["all", "active", "inactive"]).default("all"),
+    page: z.number().int().min(0).default(0),
+  }))
+  .handler(async ({ data }) => {
     const context = await tenantContext();
-    const { tenantId, role } = context;
-    // A gestão (dono, administrador, recepção) lê os clientes da empresa já
-    // verificados; a checagem linha por linha do banco derrubava a página
-    // quando a lista de clientes e atendimentos crescia. As consultas abaixo
-    // continuam filtradas pelo tenant do usuário verificado.
-    let supabase = context.supabase;
-    if (role === "owner" || role === "admin" || role === "receptionist") {
-      const { createSupabaseAdminClient } = await import("@/modules/supabase/admin-client");
-      supabase = createSupabaseAdminClient() as unknown as typeof supabase;
-    }
-    const [clientsResult, appointmentsResult] = await Promise.all([
-      fetchAllRows((first, last) =>
-        supabase
-          .from("clients")
-          .select("*")
-          .eq("tenant_id", tenantId)
-          .order("active", { ascending: false })
-          .order("name")
-          .order("id")
-          .range(first, last),
-      ),
-      fetchAllRows((first, last) =>
-        supabase
-          .from("appointments")
-          .select("client_id, starts_at, services(name), professionals(name)")
-          .eq("tenant_id", tenantId)
-          .in("status", ["completed", "confirmed"])
-          .order("starts_at", { ascending: false })
-          .order("id")
-          .range(first, last),
-      ),
+    const { tenantId } = context;
+    const supabase = await managementReader(context);
+    const { first, last } = clientPageBounds(data.page);
+    const filter = clientSearchFilter(data.search);
+    let query = supabase.from("clients")
+      .select("*, appointments(starts_at, services(name), professionals(name))", { count: "exact" })
+      .eq("tenant_id", tenantId)
+      .in("appointments.status", ["completed", "confirmed"])
+      .eq("appointments.tenant_id", tenantId)
+      .order("starts_at", { referencedTable: "appointments", ascending: false })
+      .order("id", { referencedTable: "appointments" })
+      .limit(1, { referencedTable: "appointments" })
+      .order("active", { ascending: false }).order("name").order("id");
+    if (filter) query = query.or(filter);
+    if (data.status !== "all") query = query.eq("active", data.status === "active");
+    const [result, total, missingContact] = await Promise.all([
+      query.range(first, last),
+      supabase.from("clients").select("id", { count: "exact", head: true }).eq("tenant_id", tenantId),
+      supabase.from("clients").select("id", { count: "exact", head: true }).eq("tenant_id", tenantId)
+        .is("phone", null).is("email", null),
     ]);
-    if (clientsResult.error || appointmentsResult.error)
-      databaseError(
-        clientsResult.error ?? appointmentsResult.error,
-        "Não foi possível carregar os clientes.",
-      );
-    const latest = new Map<string, NonNullable<typeof appointmentsResult.data>[number]>();
-    for (const appointment of appointmentsResult.data ?? []) {
-      if (!latest.has(appointment.client_id)) latest.set(appointment.client_id, appointment);
-    }
-    return (clientsResult.data ?? []).map((client) => {
-      const appointment = latest.get(client.id);
-      return {
-        ...client,
-        lastAppointmentAt: appointment?.starts_at ?? null,
-        lastServiceName: appointment?.services?.name ?? null,
-        lastProfessionalName: appointment?.professionals?.name ?? null,
-      };
-    });
-  },
-);
+    if (result.error || total.error || missingContact.error)
+      databaseError(result.error ?? total.error ?? missingContact.error, "Não foi possível carregar os clientes.");
+    const clients: MarketingClient[] = (result.data ?? []).map(({ appointments, ...client }) => ({
+      ...client,
+      lastAppointmentAt: appointments[0]?.starts_at ?? null,
+      lastServiceName: appointments[0]?.services?.name ?? null,
+      lastProfessionalName: appointments[0]?.professionals?.name ?? null,
+    }));
+    return {
+      clients, total: total.count ?? 0, missingContact: missingContact.count ?? 0,
+      matching: result.count ?? 0,
+      nextPage: last + 1 < (result.count ?? 0) ? data.page + 1 : null,
+    };
+  });
 
 export const saveClient = createServerFn({ method: "POST" })
   .validator(clientSchema)
@@ -1940,23 +1929,14 @@ const appointmentSchema = z.object({
   notes: optionalText,
 });
 
-export const getAgenda = createServerFn({ method: "GET" }).handler(async () => {
+export const getAgenda = createServerFn({ method: "GET" })
+.inputValidator(z.object({ from: z.string().date(), to: z.string().date() })
+  .refine(({ from, to }) => from <= to, "A data final deve ser igual ou posterior à inicial."))
+.handler(async ({ data }) => {
   const context = await tenantContext();
   const { tenantId } = context;
-  // Gestão (dono, administrador, recepção) lê a agenda inteira da empresa já verificada.
-  // A leitura com as regras por linha estourava o tempo limite em empresas com muitos
-  // atendimentos (ex.: centenas no período), derrubando a página. Todas as consultas
-  // abaixo continuam filtradas pelo tenant do usuário verificado.
-  let supabase = context.supabase;
-  if (context.role === "owner" || context.role === "admin" || context.role === "receptionist") {
-    const { createSupabaseAdminClient } = await import("@/modules/supabase/admin-client");
-    supabase = createSupabaseAdminClient() as unknown as typeof supabase;
-  }
-  const start = new Date();
-  start.setMonth(start.getMonth() - 2, 1);
-  start.setHours(0, 0, 0, 0);
-  const end = new Date();
-  end.setMonth(end.getMonth() + 4, 1);
+  const supabase = await managementReader(context);
+  const { start, end } = agendaBounds(data.from, data.to);
   const [appointmentsResult, clientsResult, servicesResult, professionalsResult] =
     await Promise.all([
       fetchAllRows((first, last) =>
@@ -1964,8 +1944,8 @@ export const getAgenda = createServerFn({ method: "GET" }).handler(async () => {
           .from("appointments")
           .select("*, clients(name, phone), services(name, duration_minutes), professionals(name)")
           .eq("tenant_id", tenantId)
-          .gte("starts_at", start.toISOString())
-          .lt("starts_at", end.toISOString())
+          .gte("starts_at", start)
+          .lt("starts_at", end)
           .order("starts_at")
           .order("id")
           .range(first, last),
@@ -2388,15 +2368,15 @@ export const getDashboard = createServerFn({ method: "GET" }).handler(async () =
   const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
   const monthEnd = new Date(now.getFullYear(), now.getMonth() + 1, 1);
 
-  const [appointments, clients, professionals, services, finances, lowStock, notifications] =
+  const [appointments, clients, professionals, services, finances, lowStock, notifications, appointmentCount] =
     await Promise.all([
-      supabase
+      fetchAllRows((first, last) => supabase
         .from("appointments")
         .select("*, clients(name, phone), services(name, duration_minutes), professionals(name)")
         .eq("tenant_id", tenantId)
         .gte("starts_at", todayStart.toISOString())
         .lt("starts_at", todayEnd.toISOString())
-        .order("starts_at"),
+        .order("starts_at").order("id").range(first, last)),
       supabase
         .from("clients")
         .select("id", { count: "exact", head: true })
@@ -2412,18 +2392,19 @@ export const getDashboard = createServerFn({ method: "GET" }).handler(async () =
         .select("id", { count: "exact", head: true })
         .eq("tenant_id", tenantId)
         .eq("active", true),
-      financeReader
+      fetchAllRows((first, last) => financeReader
         .from("financial_entries")
         .select("entry_type, amount_cents")
         .eq("tenant_id", tenantId)
         .eq("status", "paid")
         .gte("due_date", monthStart.toISOString().slice(0, 10))
-        .lt("due_date", monthEnd.toISOString().slice(0, 10)),
-      supabase
+        .lt("due_date", monthEnd.toISOString().slice(0, 10))
+        .order("id").range(first, last)),
+      fetchAllRows((first, last) => supabase
         .from("products")
         .select("stock_quantity, minimum_stock")
-        .eq("tenant_id", tenantId)
-        .eq("active", true),
+        .eq("tenant_id", tenantId).eq("active", true)
+        .order("id").range(first, last)),
       supabase
         .from("notification_outbox")
         .select("*")
@@ -2431,6 +2412,9 @@ export const getDashboard = createServerFn({ method: "GET" }).handler(async () =
         .in("status", ["pending", "development", "failed"])
         .order("created_at", { ascending: false })
         .limit(10),
+      supabase.from("appointments").select("id", { count: "exact", head: true })
+        .eq("tenant_id", tenantId).gte("starts_at", todayStart.toISOString())
+        .lt("starts_at", todayEnd.toISOString()),
     ]);
   const error =
     appointments.error ??
@@ -2438,7 +2422,7 @@ export const getDashboard = createServerFn({ method: "GET" }).handler(async () =
     professionals.error ??
     services.error ??
     finances.error ??
-    lowStock.error;
+    lowStock.error ?? appointmentCount.error;
   // Notification errors must not make the operational dashboard unavailable during rollout.
   if (error) databaseError(error, "Não foi possível carregar o dashboard.");
   const revenue = (finances.data ?? []).reduce(
@@ -2448,6 +2432,7 @@ export const getDashboard = createServerFn({ method: "GET" }).handler(async () =
   );
   return {
     appointments: (appointments.data ?? []) as Appointment[],
+    appointmentCount: appointmentCount.count ?? 0,
     clients: clients.count ?? 0,
     professionals: professionals.count ?? 0,
     services: services.count ?? 0,
