@@ -9,7 +9,7 @@
     "build:dev": "vite build --mode development",
     "typecheck": "tsc --noEmit",
     "check": "npm run typecheck && npm run lint && npm run build",
-    "test": "node --experimental-strip-types --test src/modules/auth/domain.test.ts src/modules/auth/beta-access.test.ts src/modules/mvp/agenda-disponibilidade.test.ts src/modules/luvi-core/rules.test.ts src/modules/maps/google-maps.server.test.ts src/modules/notifications/whatsapp-provider.test.ts src/modules/public-booking/domain.test.ts src/modules/supabase/fetch-all.test.ts",
+    "test": "node --experimental-strip-types --test src/modules/auth/domain.test.ts src/modules/auth/beta-access.test.ts src/modules/mvp/agenda-disponibilidade.test.ts src/modules/luvi-core/rules.test.ts src/modules/maps/google-maps.server.test.ts src/modules/notifications/whatsapp-provider.test.ts src/modules/public-booking/domain.test.ts src/modules/supabase/fetch-all.test.ts src/modules/mvp/loading.test.ts",
     "preview": "nitro preview --prebuilt",
     "lint": "eslint .",
     "format": "prettier --write ."
@@ -53,6 +53,7 @@
     "@tanstack/react-router": "1.170.41",
     "@tanstack/react-start": "1.168.60",
     "@tanstack/router-plugin": "1.168.42",
+    "@tanstack/zod-adapter": "^1.167.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",

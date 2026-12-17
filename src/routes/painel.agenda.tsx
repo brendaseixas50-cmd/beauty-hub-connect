@@ -1,9 +1,14 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
+import { fallback, zodValidator } from "@tanstack/zod-adapter";
+import { z } from "zod";
+import { useSuspenseQuery } from "@tanstack/react-query";
+import { Suspense } from "react";
+import { rangeForView, todayInput, type AgendaView } from "@/modules/mvp/loading";
 import { useServerFn } from "@tanstack/react-start";
 import { CalendarPlus, CheckCircle2, MessageCircle, Pencil, XCircle } from "lucide-react";
 import { useMemo, useState, type FormEvent } from "react";
 
-import { DeleteButton, EmptyState, PageHeader, SearchField } from "@/components/mvp-page";
+import { DeleteButton, EmptyState, ManagementLoadError, PageHeader, SearchField } from "@/components/mvp-page";
 import { formatarTelefone, linkWhatsapp } from "@/lib/telefone";
 import { CompactAppointmentRow } from "@/components/agenda/compact-appointment-row";
 import { Button } from "@/components/ui/button";
@@ -41,6 +46,7 @@ import {
 import {
   deleteAppointment,
   getAgenda,
+  getAgendaClients,
   saveAppointment,
   setAppointmentOutcome,
 } from "@/modules/mvp/server";
@@ -49,8 +55,18 @@ import { LuviContextBridge } from "@/modules/luvi-core/context";
 
 export const Route = createFileRoute("/painel/agenda")({
   staleTime: 60_000,
-  loader: () => getAgenda(),
-  head: () => ({ meta: [{ title: "Agenda — Beauty Hub Connect" }] }),
+  validateSearch: zodValidator(z.object({
+    view: fallback(z.string(), "day").optional(),
+    anchor: fallback(z.string(), "").optional(),
+    from: fallback(z.string(), "").optional(),
+    to: fallback(z.string(), "").optional(),
+  })),
+  loaderDeps: ({ search }) => selectedRange(search),
+  loader: ({ deps }) => getAgenda({ data: deps }),
+  pendingComponent: () => <p role="status" className="p-6 text-muted-foreground">Carregando agenda…</p>,
+  errorComponent: ManagementLoadError,
+  notFoundComponent: () => <EmptyState title="Agenda não encontrada" description="Volte ao painel da empresa." />, 
+  head: () => ({ meta: [{ title: "Agenda — Beauty Hub Connect" }, { name: "description", content: "Agenda da empresa com atendimentos, filtros por período e comandas." }, { property: "og:title", content: "Agenda — Beauty Hub Connect" }, { property: "og:description", content: "Agenda da empresa com atendimentos, filtros por período e comandas." }, { property: "og:type", content: "website" }, { name: "twitter:card", content: "summary" }] }),
   component: AgendaPage,
 });
 
@@ -62,15 +78,20 @@ function AgendaPage() {
   const [search, setSearch] = useState("");
   const [professional, setProfessional] = useState("all");
   const [status, setStatus] = useState("all");
-  const [view, setView] = useState<AgendaView>("day");
-  const [anchor, setAnchor] = useState(todayInput());
-  const [from, setFrom] = useState(todayInput());
-  const [to, setTo] = useState(addDaysInput(30));
-  // Dia/Semana/Mês derivam o período do dia âncora; "Período" mantém os filtros livres.
-  const range = view === "range" ? { from, to } : rangeForView(view, anchor);
+  const params = Route.useSearch();
+  const navigate = Route.useNavigate();
+  const view = safeView(params.view);
+  const anchor = safeDate(params.anchor, todayInput());
+  const from = safeDate(params.from, todayInput());
+  const to = safeDate(params.to, addDaysInput(30));
+  const range = selectedRange(params);
+  const setView = (value: AgendaView) => void navigate({ search: (prev) => ({ ...prev, view: value }) });
+  const setAnchor = (value: string) => void navigate({ search: (prev) => ({ ...prev, anchor: value }) });
+  const setFrom = (value: string) => void navigate({ search: (prev) => ({ ...prev, from: value }) });
+  const setTo = (value: string) => void navigate({ search: (prev) => ({ ...prev, to: value }) });
   const [editing, setEditing] = useState<Appointment | null>();
   const canCreate =
-    data.clients.length > 0 && data.services.length > 0 && data.professionals.length > 0;
+    data.clientCount > 0 && data.services.length > 0 && data.professionals.length > 0;
   const term = search.trim().toLowerCase();
 
   const filtered = useMemo(
@@ -154,6 +175,7 @@ function AgendaPage() {
             </Button>
             <Input
               type="date"
+              aria-label="Data da agenda"
               className="w-auto"
               value={anchor}
               onChange={(event) => setAnchor(event.target.value || todayInput())}
@@ -322,13 +344,14 @@ function AgendaPage() {
       )}
 
       {editing !== undefined ? (
-        <AppointmentDialog
+        <Suspense fallback={<p role="status">Carregando clientes…</p>}>
+        <AppointmentWithClients
           appointment={editing}
-          clients={data.clients}
           services={data.services}
           professionals={data.professionals}
           onClose={() => setEditing(undefined)}
         />
+        </Suspense>
       ) : null}
     </div>
   );
@@ -486,7 +509,27 @@ function AppointmentDialog({
   );
 }
 
-type AgendaView = "day" | "week" | "month" | "range";
+function safeView(value?: string): AgendaView {
+  return value === "week" || value === "month" || value === "range" ? value : "day";
+}
+function safeDate(value: string | undefined, fallback: string) {
+  return value && /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value)) ? value : fallback;
+}
+function selectedRange(params: { view?: string | undefined; anchor?: string | undefined; from?: string | undefined; to?: string | undefined }) {
+  const view = safeView(params.view);
+  if (view !== "range") return rangeForView(view, safeDate(params.anchor, todayInput()));
+  const from = safeDate(params.from, todayInput());
+  const to = safeDate(params.to, addDaysInput(30));
+  return { from, to: to < from ? from : to };
+}
+function AppointmentWithClients(props: Omit<React.ComponentProps<typeof AppointmentDialog>, "clients">) {
+  const { session } = Route.useRouteContext();
+  const { data } = useSuspenseQuery({
+    queryKey: ["agenda-clients", session.user.id, session.user.tenantId],
+    queryFn: () => getAgendaClients(), staleTime: 30_000,
+  });
+  return <AppointmentDialog {...props} clients={data} />;
+}
 const agendaViews = [
   { value: "day", label: "Dia" },
   { value: "week", label: "Semana" },
@@ -496,21 +539,6 @@ const agendaViews = [
 
 function toKey(date: Date) {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
-}
-
-function rangeForView(view: AgendaView, anchor: string) {
-  const base = new Date(`${anchor}T12:00:00`);
-  if (view === "day") return { from: anchor, to: anchor };
-  if (view === "week") {
-    const start = new Date(base);
-    start.setDate(start.getDate() - start.getDay());
-    const end = new Date(start);
-    end.setDate(end.getDate() + 6);
-    return { from: toKey(start), to: toKey(end) };
-  }
-  const start = new Date(base.getFullYear(), base.getMonth(), 1, 12);
-  const end = new Date(base.getFullYear(), base.getMonth() + 1, 0, 12);
-  return { from: toKey(start), to: toKey(end) };
 }
 
 function shiftAnchor(anchor: string, view: AgendaView, direction: 1 | -1) {
@@ -570,9 +598,6 @@ function SelectField({
       </select>
     </div>
   );
-}
-function todayInput() {
-  return new Date().toISOString().slice(0, 10);
 }
 function addDaysInput(days: number) {
   const date = new Date();

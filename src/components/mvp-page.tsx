@@ -1,4 +1,6 @@
 import type { ReactNode } from "react";
+import { useRouter } from "@tanstack/react-router";
+import { useQueryErrorResetBoundary } from "@tanstack/react-query";
 import { Inbox, Search, Trash2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -39,6 +41,18 @@ export function PageHeader({
       {action ? <div className="shrink-0">{action}</div> : null}
     </div>
   );
+}
+
+export function ManagementLoadError({ reset }: { reset: () => void }) {
+  const router = useRouter();
+  const queryBoundary = useQueryErrorResetBoundary();
+  return <div className="p-6">
+    <p role="alert">Não foi possível carregar os dados. Tente novamente.</p>
+    <Button className="mt-3" onClick={() => {
+      queryBoundary.reset();
+      void router.invalidate().then(reset);
+    }}>Tentar novamente</Button>
+  </div>;
 }
 
 export function SearchField({

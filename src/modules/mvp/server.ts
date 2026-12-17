@@ -1181,8 +1181,13 @@ export const listClients = createServerFn({ method: "GET" })
       .order("active", { ascending: false }).order("name").order("id");
     if (filter) query = query.or(filter);
     if (data.status !== "all") query = query.eq("active", data.status === "active");
+    let matching = 0;
     const [result, total, missingContact] = await Promise.all([
-      query.range(first, last),
+      fetchAllRows(async (offset, end) => {
+        const page = await query.range(first + offset, Math.min(last, first + end));
+        matching = page.count ?? 0;
+        return page;
+      }),
       supabase.from("clients").select("id", { count: "exact", head: true }).eq("tenant_id", tenantId),
       supabase.from("clients").select("id", { count: "exact", head: true }).eq("tenant_id", tenantId)
         .is("phone", null).is("email", null),
@@ -1197,8 +1202,8 @@ export const listClients = createServerFn({ method: "GET" })
     }));
     return {
       clients, total: total.count ?? 0, missingContact: missingContact.count ?? 0,
-      matching: result.count ?? 0,
-      nextPage: last + 1 < (result.count ?? 0) ? data.page + 1 : null,
+      matching,
+      nextPage: last + 1 < matching ? data.page + 1 : null,
     };
   });
 
@@ -1950,28 +1955,20 @@ export const getAgenda = createServerFn({ method: "GET" })
           .order("id")
           .range(first, last),
       ),
-      fetchAllRows((first, last) =>
-        supabase
-          .from("clients")
-          .select("*")
-          .eq("tenant_id", tenantId)
-          .eq("active", true)
-          .order("name")
-          .order("id")
-          .range(first, last),
-      ),
-      supabase
+      supabase.from("clients").select("id", { count: "exact", head: true })
+        .eq("tenant_id", tenantId).eq("active", true),
+      fetchAllRows((first, last) => supabase
         .from("services")
         .select("*")
         .eq("tenant_id", tenantId)
         .eq("active", true)
-        .order("name"),
-      supabase
+        .order("name").order("id").range(first, last)),
+      fetchAllRows((first, last) => supabase
         .from("professionals")
         .select("*")
         .eq("tenant_id", tenantId)
         .eq("active", true)
-        .order("name"),
+        .order("name").order("id").range(first, last)),
     ]);
   const error =
     appointmentsResult.error ??
@@ -1981,10 +1978,19 @@ export const getAgenda = createServerFn({ method: "GET" })
   if (error) databaseError(error, "Não foi possível carregar a agenda.");
   return {
     appointments: appointmentsResult.data as Appointment[],
-    clients: clientsResult.data ?? [],
+    clientCount: clientsResult.count ?? 0,
     services: servicesResult.data ?? [],
     professionals: professionalsResult.data ?? [],
   };
+});
+
+export const getAgendaClients = createServerFn({ method: "GET" }).handler(async () => {
+  const context = await tenantContext();
+  const supabase = await managementReader(context);
+  const result = await fetchAllRows((first, last) => supabase.from("clients").select("*")
+    .eq("tenant_id", context.tenantId).eq("active", true).order("name").order("id").range(first, last));
+  if (result.error) databaseError(result.error, "Não foi possível carregar os clientes.");
+  return result.data;
 });
 
 export const saveAppointment = createServerFn({ method: "POST" })
@@ -2368,7 +2374,7 @@ export const getDashboard = createServerFn({ method: "GET" }).handler(async () =
   const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
   const monthEnd = new Date(now.getFullYear(), now.getMonth() + 1, 1);
 
-  const [appointments, clients, professionals, services, finances, lowStock, notifications, appointmentCount] =
+  const [appointments, clients, professionals, services, finances, lowStock] =
     await Promise.all([
       fetchAllRows((first, last) => supabase
         .from("appointments")
@@ -2405,6 +2411,8 @@ export const getDashboard = createServerFn({ method: "GET" }).handler(async () =
         .select("stock_quantity, minimum_stock")
         .eq("tenant_id", tenantId).eq("active", true)
         .order("id").range(first, last)),
+    ]);
+  const [notifications, appointmentCount] = await Promise.all([
       supabase
         .from("notification_outbox")
         .select("*")

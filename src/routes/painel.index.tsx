@@ -22,7 +22,7 @@ import { LuviContextBridge } from "@/modules/luvi-core/context";
 export const Route = createFileRoute("/painel/")({
   staleTime: 60_000,
   loader: () => getDashboard(),
-  head: () => ({ meta: [{ title: "Dashboard — Beauty Hub Connect" }] }),
+  head: () => ({ meta: [{ title: "Dashboard — Beauty Hub Connect" }, { name: "description", content: "Visão geral da empresa com indicadores e atendimentos do dia." }, { property: "og:title", content: "Dashboard — Beauty Hub Connect" }, { property: "og:description", content: "Visão geral da empresa com indicadores e atendimentos do dia." }, { property: "og:type", content: "website" }, { name: "twitter:card", content: "summary" }] }),
   component: Dashboard,
 });
 
@@ -35,7 +35,7 @@ function Dashboard() {
     <div>
       <LuviContextBridge
         facts={{
-          appointmentsToday: data.appointments.length,
+          appointmentsToday: data.appointmentCount,
           clients: data.clients,
           professionals: data.professionals,
           services: data.services,
@@ -58,7 +58,7 @@ function Dashboard() {
         <Metric
           icon={CalendarCheck}
           title="Agendamentos hoje"
-          value={String(data.appointments.length)}
+          value={String(data.appointmentCount)}
         />
         <Metric icon={TrendingUp} title="Saldo do mês" value={brl(data.monthBalanceCents)} />
         <Metric icon={Users} title="Clientes ativos" value={String(data.clients)} />
