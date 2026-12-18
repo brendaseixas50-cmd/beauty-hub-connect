@@ -13,7 +13,8 @@
 - [x] Adicionar finalização e cancelamento rápidos na agenda da gestão, com comissão automática, e remover essas ações do painel profissional.
 
 # Carregamento para empresas em crescimento
-- [ ] Buscar agenda somente no período selecionado, preservando filtros e comandas.
-- [ ] Paginar clientes em lotes de 40 e pesquisar em toda a empresa.
-- [ ] Calcular indicadores do painel no banco sem baixar históricos completos.
-- [ ] Validar regressões e consultas reais sem alterar registros da Top Barbers.
+- [x] Buscar agenda somente no período selecionado, preservando filtros e comandas.
+- [x] Paginar clientes em lotes de 40 e pesquisar em toda a empresa.
+- [x] Contar clientes, profissionais, serviços e atendimentos diretamente no banco, sem baixar cadastros.
+- [x] Validar regressões e consultas reais sem alterar registros da Top Barbers: 34 testes, consultas de períodos e dois lotes de 40; navegação testada na conta da proprietária em desktop e celular.
+- [ ] Somar saldo financeiro e contar estoque baixo diretamente no banco de produção. A conexão real do aplicativo é diferente da conexão das ferramentas de migração; os agregados da API de produção estão desabilitados. Depende de acesso de migração à conexão real. Enquanto isso, valores do mês e estoque continuam completos, consultados em lotes, sem corte de 1000 registros.
